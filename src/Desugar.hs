@@ -236,13 +236,12 @@ desugarExpr dds expr =
         Nothing -> mappedExpr
 
 mapExpr :: [DataDeclaration] -> (AnnotatedExpr a -> AnnotatedExpr a) -> AnnotatedExpr a -> AnnotatedExpr a
-mapExpr _ _ (AnnExprVariable a n) = AnnExprVariable a n
-mapExpr _ _ (AnnExprLiteral a l) = AnnExprLiteral a l
-mapExpr _ _ (AnnExprConstructor a tag arity) = AnnExprConstructor a tag arity
-mapExpr _ f (AnnExprApplication a e1 e2) = AnnExprApplication a (f e1) (f e2)
-mapExpr _ f (AnnExprLet a bindings body) = AnnExprLet a [(name, f binding) | (name, binding) <- bindings] (f body)
-mapExpr _ f (AnnExprLambda a n e) = AnnExprLambda a n (f e)
-mapExpr d f (AnnExprCase a e alts) = AnnExprCase a (f e) (map (\(Alternative pat body) -> Alternative (desugarPattern d pat) (f body)) alts)
+mapExpr d f = \case
+  AnnExprApplication a e1 e2 -> AnnExprApplication a (f e1) (f e2)
+  AnnExprLet a bindings body -> AnnExprLet a [(n, f b) | (n, b) <- bindings] (f body)
+  AnnExprLambda a n e -> AnnExprLambda a n (f e)
+  AnnExprCase a e alts -> AnnExprCase a (f e) [Alternative (desugarPattern d p) (f b) | Alternative p b <- alts]
+  e -> e
 
 
 -- | Desugar record patterns to constructor patterns

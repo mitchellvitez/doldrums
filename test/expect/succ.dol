@@ -1,0 +1,2 @@
+-- EXPECT 6
+main = print $ succ 5

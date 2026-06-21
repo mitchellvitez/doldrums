@@ -1,10 +1,9 @@
-module STG
-  (compileStg, StgExpr(..))
-where
+module STG where
 
 import Language
 import FixAst (singleExprForm)
 import Control.Monad.State
+import Data.List (partition)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Set (Set)
@@ -38,7 +37,7 @@ data StgBinding = StgBinding
   , stgBody :: StgExpr
   } deriving (Show)
 
-data StgAlt = StgAlt [StgBinding] StgExpr
+data StgAlt = StgAlt (Maybe Tag) [StgBinding] StgExpr
   deriving (Show)
 
 -- | Lower a 'Program' to STG (spineless tagless G-machine) representation. This is an intermediate step between 'Expr' and LLVM IR
@@ -74,10 +73,26 @@ toStg e = case e of
     stgBody <- toStg body
     pure $ StgLet [StgBinding name [] (map unName args) stgBody]
                   (StgAtom (StgAtomVar name))
-  ExprCase scrutinee alts -> do
-    (scrutAtom, scrutBinds) <- atomize scrutinee
-    stgAlts <- mapM toStgAlt alts
-    pure . StgLet scrutBinds $ StgCase scrutAtom stgAlts
+  ExprCase scrutinee alts
+    | any isLitAlt alts -> toStg $ buildLiteralCase scrutinee litAlts otherAlts
+    | otherwise -> do
+        (scrutAtom, scrutBinds) <- atomize scrutinee
+        stgAlts <- mapM toStgAlt alts
+        pure . StgLet scrutBinds $ StgCase scrutAtom stgAlts
+    where
+      isLitAlt (Alternative (PatternLiteral _) _) = True
+      isLitAlt _ = False
+      (litAlts, otherAlts) = partition isLitAlt alts
+
+      buildLiteralCase :: Expr -> [CaseAlternative ()] -> [CaseAlternative ()] -> Expr
+      buildLiteralCase scrut [] other = ExprCase scrut other
+      buildLiteralCase scrut ((Alternative (PatternLiteral lit) body) : rest) other =
+        let eqExpr = ExprApplication (ExprApplication (ExprVariable (Name "==")) scrut) (ExprLiteral lit)
+        in ExprCase eqExpr
+             [ Alternative (PatternConstructor (Tag "True") []) body
+             , Alternative (PatternVar (Name "_")) (buildLiteralCase scrut rest other)
+             ]
+      buildLiteralCase _ _ _ = error "buildLiteralCase: unexpected alternative"
   ExprApplication f a -> do
     (fAtom, fBinds) <- atomize f
     (aAtom, aBinds) <- atomize a
@@ -92,7 +107,10 @@ toStgAlt (Alternative pat body) = do
   stgBody <- toStg body
   let pvars = patternNames pat
       bindings = [StgBinding (unName v) [] [] (StgAtom . StgAtomVar $ unName v) | v <- pvars]
-  pure $ StgAlt bindings stgBody
+      tag = case pat of
+        PatternConstructor t _ -> Just t
+        _ -> Nothing
+  pure $ StgAlt tag bindings stgBody
 
 atomize :: Expr -> State Int (StgAtom, [StgBinding])
 atomize = \case
@@ -128,9 +146,9 @@ annotateFreeVars bound = \case
           freeVars = Set.toList $ Set.difference (freeVarsExpr localBound $ stgBody binding) bound
       in binding { stgFreeVars = freeVars }
 
-    annotateAlt (StgAlt bindings body) =
+    annotateAlt (StgAlt tag bindings body) =
       let altBound = Set.union bound . Set.fromList $ map stgName bindings
-      in StgAlt bindings $ annotateFreeVars altBound body
+      in StgAlt tag bindings $ annotateFreeVars altBound body
 
 freeVarsExpr :: Set StgName -> StgExpr -> Set StgName
 freeVarsExpr bound = \case
@@ -149,7 +167,7 @@ freeVarsExpr bound = \case
     freeVarsAtom atom `Set.difference` bound
       <> foldMap f alts
     where
-      f (StgAlt bindings body) =
+      f (StgAlt _ bindings body) =
         freeVarsExpr (Set.union bound . Set.fromList $ map stgName bindings) body
 
 freeVarsAtom :: StgAtom -> Set StgName
@@ -160,5 +178,5 @@ freeVarsAtom = \case
 freshName :: State Int StgName
 freshName = do
   n <- get
-  put (n + 1)
+  put $ n + 1
   pure $ "stg_" <> Text.pack (show n)

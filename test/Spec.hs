@@ -17,12 +17,13 @@ import qualified Data.Text as T
 import Test.Hspec
 import Control.Exception (try, SomeException)
 import System.Timeout (timeout)
-
-import System.Directory (listDirectory)
-import System.FilePath ((</>), takeExtension, dropExtension)
+import System.Directory (listDirectory, removeDirectoryRecursive, doesDirectoryExist, removeFile, createDirectoryIfMissing)
+import System.Exit (ExitCode(..))
+import System.FilePath ((</>), takeExtension, takeFileName, dropExtension)
+import System.Process (readProcessWithExitCode)
 
 main :: IO ()
-main = hspec $ do
+main = hspec $ afterAll cleanup $ beforeAll setup $ do
   -- test how the parser handles pieces smaller than an entire program
   parserSpec
 
@@ -31,14 +32,14 @@ main = hspec $ do
   -- test programs that should work and produce a specified output
   -- these programs start with a comment like:
   -- -- EXPECT output
-  describe "expect tests" $ do
+  parallel . describe "expect tests" $ do
     files <- runIO $ discoverDolFiles "test/expect"
     mapM_ mkDolTest files
 
   -- test programs that should not work
   -- these programs start with:
   -- -- BROKEN
-  describe "broken program tests" $ do
+  parallel . describe "broken program tests" $ do
     files <- runIO $ discoverDolFiles "test/broken"
     mapM_ mkDolTest files
 
@@ -47,6 +48,30 @@ main = hspec $ do
     it "compiles tour.dol" $ do
       content <- TIO.readFile "tour.dol"
       void $ execute content NoDebugInfo Interpreted
+
+setup :: IO ()
+setup = do
+  -- recompile library to link against
+  createDirectoryIfMissing True "doldrums-build"
+  let rtObj = "doldrums-build/libruntime.a"
+  (exitCode, _, err) <- readProcessWithExitCode "rustc"
+    ["runtime.rs", "--crate-type", "staticlib", "-o", rtObj, "-O"] ""
+  when (exitCode /= ExitSuccess) $
+    error $ "Runtime compilation failed: " <> err
+
+cleanup :: () -> IO ()
+cleanup _ = removeContents "doldrums-build"
+
+-- remove everything except `libruntime.a`
+removeContents :: FilePath -> IO ()
+removeContents dir = do
+  contents <- listDirectory dir
+  forM_ (map (dir </>) contents) $ \path -> do
+    isDir <- doesDirectoryExist path
+    case (takeFileName path, isDir) of
+      ("libruntime.a", _) -> pure ()
+      (_, True) -> removeDirectoryRecursive path
+      _ -> removeFile path
 
 data TestDirective
   = ExpectDirective Text
@@ -95,12 +120,22 @@ mkDolTest (TestProgram name content BrokenDirective) =
       Just (Right _) -> expectationFailure "Expected an exception but program succeeded"
       Just (Left (e :: SomeException)) -> do
         TIO.putStrLn $ "  " <> pack (show e)
-mkDolTest (TestProgram name content (ExpectDirective expected)) =
-  it (unpack name) $ do
+mkDolTest (TestProgram name content (ExpectDirective expected)) = do
+  it (unpack name <> " (interpreted)") $ do
     result <- timeout 100_000 $ execute content NoDebugInfo Interpreted
     case result of
       Nothing -> expectationFailure "Timed out after 100ms"
       Just output -> output `shouldBe` expected
+  it (unpack name <> " (compiled)") $ do
+    let timeoutLengthMilliseconds = 10000
+    result <- timeout (timeoutLengthMilliseconds * 1000) . try $ execute content NoDebugInfo Compiled
+    case result of
+      Nothing ->
+        expectationFailure $ "Timed out after " <> show timeoutLengthMilliseconds <> "ms"
+      Just (Left (e :: SomeException)) -> do
+        expectationFailure $ "Got exception: " <> show e
+      Just (Right output) ->
+        T.strip output `shouldBe` T.strip expected
 mkDolTest (TestProgram name _ MissingDirective) =
   it (unpack name) $
     expectationFailure $

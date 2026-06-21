@@ -56,7 +56,7 @@ shout = (\s -> s <> "!") . (\s -> s <> "!")
 -- `show` converts values to string
 -- `<>` concatenates strings
 describeNumber :: Double -> String
-describeNumber x = show 7 <> show " is (Num, Show) and so is " <> show x
+describeNumber x = show 7 <> " is (Num, Show) and so is " <> show x
 
 -- typeclasses and instances
 class Equal a where

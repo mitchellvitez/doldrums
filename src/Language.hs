@@ -258,11 +258,10 @@ collectArgs (AnnExprApplication _ f x) =
 collectArgs e = (e, [])
 
 lookupTag :: [DataDeclaration] -> Tag -> Arity
-lookupTag [] tag = error $ "Could not find constructor: " <> show tag
-lookupTag (DataDeclaration [] _dataType _typeParams _deriv : rest) tag = lookupTag rest tag
-lookupTag (DataDeclaration ((x, args):xs) dataType typeParams deriv : rest) tag
-  | tag == x = Arity $ length args
-  | otherwise = lookupTag (DataDeclaration xs dataType typeParams deriv : rest) tag
+lookupTag dds tag =
+  case lookup tag (concatMap declarations dds) of
+    Just args -> Arity $ length args
+    Nothing -> error $ "Could not find constructor: " <> show tag
 
 patternToLambda :: a -> Pattern -> AnnotatedExpr a -> AnnotatedExpr a
 patternToLambda annot (PatternVar n) body = AnnExprLambda annot n body

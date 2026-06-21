@@ -51,9 +51,8 @@ genAccessorsForDataDecl :: DataDeclaration -> [Function ()]
 genAccessorsForDataDecl dd =
   [ let body = AnnExprVariable () (xArg tag fieldIdx)
         numArgs = length $ constructorArgTypes args
-        patArgs = replicate numArgs PatternWildcard
-        patArgsWithField = replaceNth fieldIdx (PatternVar (xArg tag fieldIdx)) patArgs
-        patternArg = PatternConstructor tag patArgsWithField
+        patArgs = [PatternVar (xArg tag i) | i <- [0..numArgs-1]]
+        patternArg = PatternConstructor tag patArgs
     in Function () fieldName [patternArg] body
   | (tag, args) <- declarations dd
   , isRecordConstructor args
@@ -62,11 +61,6 @@ genAccessorsForDataDecl dd =
   where
     xArg :: Tag -> Int -> Name
     xArg (Tag t) i = Name $ "x_" <> t <> "_" <> T.pack (show i)
-
-replaceNth :: Int -> a -> [a] -> [a]
-replaceNth _ _ [] = []
-replaceNth 0 y (_:xs) = y : xs
-replaceNth n y (x:xs) = x : replaceNth (n-1) y xs
 
 -- generate instance declaration code from `deriving` clauses
 deriveProgram :: Program a -> Program a
@@ -219,17 +213,20 @@ filterReachable program@Program{..}
       }
   where
     functionNames = Set.fromList $ map name functions
-    live = until (\s -> step s == s) step $
-      Set.singleton (Name "main") `Set.union`
-      Set.unions (concatMap (map (refs . snd) . instanceMethods) instanceDeclarations)
-    step s = s `Set.union` Set.unions (map (refs . body) $ filter ((`Set.member` s) . name) functions)
-    refs (AnnExprVariable _ name)
-      | name `Set.member` functionNames = Set.singleton name
+    live = until (\s -> step s == s) step $ Set.singleton (Name "main")
+    step s = s `Set.union` Set.unions (map (refs Set.empty . body) $ filter ((`Set.member` s) . name) functions)
+    refs :: Set Name -> AnnotatedExpr a -> Set Name
+    refs bound (AnnExprVariable _ name)
+      | name `Set.member` functionNames && name `Set.notMember` bound = Set.singleton name
       | otherwise = Set.empty
-    refs (AnnExprApplication _ f x) = refs f `Set.union` refs x
-    refs (AnnExprLet _ bindings body) = Set.unions (map (refs . snd) bindings) `Set.union` refs body
-    refs (AnnExprLambda _ _ expr) = refs expr
-    refs (AnnExprCase _ scrutinee alts) = refs scrutinee `Set.union` Set.unions [refs body | Alternative _ body <- alts]
-
-    refs _ = Set.empty
+    refs bound (AnnExprApplication _ f x) = refs bound f `Set.union` refs bound x
+    refs bound (AnnExprLet _ bindings body) =
+      let bnd = Set.union bound (Set.fromList (map fst bindings))
+      in Set.unions (map (refs bnd . snd) bindings) `Set.union` refs bnd body
+    refs bound (AnnExprLambda _ n expr) = refs (Set.insert n bound) expr
+    refs bound (AnnExprCase _ scrutinee alts) =
+      refs bound scrutinee `Set.union`
+        Set.unions [refs (Set.union bound (Set.fromList (patternNames pat))) body
+                   | Alternative pat body <- alts]
+    refs _ _ = Set.empty
 

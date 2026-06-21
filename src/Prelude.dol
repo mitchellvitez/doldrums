@@ -230,6 +230,10 @@ splitAt n xs
       (y:ys) -> case splitAt (n - 1) ys of
           (as, bs) -> (y:as, bs)
 
+fst (Tuple2 a _) = a
+
+snd (Tuple2 _ b) = b
+
 -- numbers
 add x y = x + y
 multiply x y = x * y
