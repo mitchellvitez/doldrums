@@ -1,4 +1,4 @@
--- EXPECT Cons 2 (Cons 3 (Cons 4 Nil))
+-- EXPECT [2,3,4]
 
 main = print $ map addOne [1, 2, 3]
 

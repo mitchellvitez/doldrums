@@ -16,6 +16,7 @@ import Typecheck
 import FixAst (fixAst)
 import Interpret (interpret, methodEnvFromInstances)
 import STG (compileStg)
+import LLVM (compileLLVM, runLLVM)
 import Data.Text (Text, pack, unpack)
 import qualified Data.Text as Text
 import Control.Monad (when, unless)
@@ -72,7 +73,9 @@ executeFull programText debugFlag compileFlag = do
         reportHoles programText (typeInstantiationSubstitution state) holes
         exitFailure
 
-      let stgExpr = compileStg program
+      let progUnit = fmap (const ()) program
+          progWithInstanceMethods = addInstanceMethodsAsFunctions progUnit
+          stgExpr = compileStg progWithInstanceMethods
       debug debugFlag "STG" $ do
         let stgExprStr = show stgExpr
             charLimit = 1000
@@ -83,10 +86,12 @@ executeFull programText debugFlag compileFlag = do
         when bigger $
           putStrLn $ "[...plus " <> show (length stgExprStr - charLimit) <> " more characters]"
 
-      debug debugFlag "OUTPUT" $ pure ()
       case compileFlag of
         Compiled -> do
-          error "Compilation to LLVM IR is still a work in progress"
+          let llvmText = compileLLVM stgExpr $ dataDeclarations program
+          debug debugFlag "LLVM" $ putTextLn llvmText
+          debug debugFlag "OUTPUT" $ pure ()
+          runLLVM llvmText
 
         Interpreted -> do
           let
@@ -101,7 +106,118 @@ executeFull programText debugFlag compileFlag = do
                 , (tag, _) <- declarations dtDecl
                 ]
               methodEnv = methodEnvFromInstances (instanceDeclarations prog) typeMap
+          debug debugFlag "OUTPUT" $ pure ()
           interpret topLevelBindings methodEnv typeMap mainExpr
+
+addInstanceMethodsAsFunctions :: Program () -> Program ()
+addInstanceMethodsAsFunctions prog@Program{..} =
+  prog { functions = functions <> instanceMethodFunctions <> dispatchFunctions }
+  where
+    typeCtorTags = buildDataTypeCtorTags dataDeclarations
+    methodInstances = Map.fromListWith (<>)
+      [ (unName methodName, [(mangleName methodName ty, typeIdForHint ty, ty)])
+      | InstanceDeclaration{..} <- instanceDeclarations
+      , (methodName, _) <- instanceMethods
+      , unName methodName `notElem` primitiveMethods
+      , ty <- instanceTypes
+      ]
+    instanceMethodFunctions =
+      [ Function () (mangleName methodName ty) (map PatternVar argNames) body
+      | InstanceDeclaration{..} <- instanceDeclarations
+      , (methodName, bodyExpr) <- instanceMethods
+      , unName methodName `notElem` primitiveMethods
+      , ty <- instanceTypes
+      , let (argNames, body) = collectMethodArgs bodyExpr
+      ]
+    dispatchFunctions =
+      [ genDispatch methodName entries
+      | (methodName, entries) <- Map.toList methodInstances
+      ]
+
+genDispatch :: Text -> [(Name, Integer, TypeHint)] -> Function ()
+genDispatch _methodName entries =
+  let argName = Name "__arg__"
+  in Function () (Name _methodName) [PatternVar argName] (buildDispatch entries (AnnExprVariable () argName))
+
+buildDispatch :: [(Name, Integer, TypeHint)] -> Expr -> Expr
+buildDispatch [] _ = error "buildDispatch: empty entries list"
+buildDispatch [(mangledName, _typeId, _hint)] arg =
+  AnnExprApplication () (AnnExprVariable () mangledName) arg
+buildDispatch ((mangledName, typeId, _hint):rest) arg =
+  let checkExpr = AnnExprApplication ()
+                    (AnnExprApplication () (AnnExprVariable () (Name "=="))
+                      (AnnExprApplication () (AnnExprVariable () (Name "__type_id__")) arg))
+                    (AnnExprLiteral () (LiteralInt typeId))
+  in AnnExprCase () checkExpr
+       [ Alternative (PatternConstructor (Tag "True") [])
+                     (AnnExprApplication () (AnnExprVariable () mangledName) arg)
+       , Alternative (PatternVar (Name "_"))
+                     (buildDispatch rest arg)
+       ]
+
+typeIdForHint :: TypeHint -> Integer
+typeIdForHint TypeHintInt = 0
+typeIdForHint TypeHintString = 1
+typeIdForHint TypeHintDouble = 2
+typeIdForHint (TypeHintConstructor dt) =
+  let typeName = unDataType dt
+      tags = case Map.lookup typeName typeCtorTags of
+               Just ts -> ts
+               Nothing -> error $ "Unknown data type: " <> unpack typeName
+  in 100 + toInteger (minimum tags)
+typeIdForHint (TypeHintApp (TypeHintConstructor dt) _) =
+  let typeName = unDataType dt
+      tags = case Map.lookup typeName typeCtorTags of
+               Just ts -> ts
+               Nothing -> error $ "Unknown data type: " <> unpack typeName
+  in 100 + toInteger (minimum tags)
+typeIdForHint _ = error "Unknown type hint for method dispatch"
+
+buildDataTypeCtorTags :: [DataDeclaration] -> Map.Map Text [Int]
+buildDataTypeCtorTags decls =
+  Map.fromListWith (<>)
+    [ (unDataType (dataType dd), [globalIdx])
+    | (globalIdx, (dd, _)) <- zip [0..] [(dd, c) | dd <- decls, c <- declarations dd]
+    ]
+
+collectMethodArgs :: Expr -> ([Name], Expr)
+collectMethodArgs (ExprLambda n e) = let (ns, b) = collectMethodArgs e in (n:ns, b)
+collectMethodArgs e = ([], e)
+
+mangleName :: Name -> TypeHint -> Name
+mangleName (Name n) hint = Name (n <> "_" <> typeTagFromHint hint)
+
+typeTagFromHint :: TypeHint -> Text
+typeTagFromHint TypeHintInt = "Int"
+typeTagFromHint TypeHintDouble = "Double"
+typeTagFromHint TypeHintString = "String"
+typeTagFromHint (TypeHintConstructor dt) = unDataType dt
+typeTagFromHint (TypeHintApp (TypeHintConstructor dt) _) = unDataType dt
+typeTagFromHint (TypeHintVar _) = "var"
+typeTagFromHint _ = "unknown"
+
+primitiveMethods :: [Text]
+primitiveMethods =
+  [ "show"
+  , "<>"
+  , "=="
+  , "/="
+  , "compare"
+  , "+"
+  , "-"
+  , "*"
+  , "/"
+  , "print"
+  , "putStrLn"
+  , "lines"
+  , "words"
+  , "floor"
+  , "ceiling"
+  , "unlines"
+  , "unwords"
+  , "round"
+  , "pure"
+  ]
 
 -- | Given source code @Text@, typechecks a Doldrums program, but doesn't actually execute it
 typecheckOnly :: Text -> DebugFlag -> IO (Either Text Type)

@@ -1,0 +1,5 @@
+-- EXPECT 7 is (Num, Show) and so is 8.0
+
+main = putStrLn $ describeNumber 8.0
+
+describeNumber x = show 7 <> " is (Num, Show) and so is " <> show x

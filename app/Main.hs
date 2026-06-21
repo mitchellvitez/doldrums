@@ -3,9 +3,9 @@
 module Main where
 
 import Lib
-import Control.Monad (void)
 import System.Exit
 import qualified Data.Text as T
+import qualified Data.Text.IO as TIO
 import Options.Applicative
 
 main :: IO ()
@@ -17,7 +17,8 @@ main = do
       case inputFilepaths of
         [file] -> do
           programText <- T.pack <$> readFile file
-          void $ execute programText debugFlag compileFlag
+          result <- execute programText debugFlag compileFlag
+          TIO.putStrLn result
         _ -> showHelp exitFailure
 
 showHelp :: IO () -> IO ()

@@ -1,0 +1,3 @@
+-- EXPECT 2
+main = print $ (case splitAt 2 [1,2,3,4] of
+    (as, bs) -> length as)

@@ -2,4 +2,4 @@
 
 data Foo = Foo { bar :: Int, baz :: String }
 
-main = print $ baz (Foo 42 "hello")
+main = putStrLn $ baz (Foo 42 "hello")

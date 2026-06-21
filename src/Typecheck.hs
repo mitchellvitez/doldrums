@@ -458,7 +458,6 @@ typeHintToType = \case
   TypeHintVar n -> TypeVariable n
   TypeHintConstructor dt -> TypeTagged dt
   TypeHintApp (TypeHintConstructor dt) _ -> TypeTagged dt
-  TypeHintApp (TypeHintVar n) args -> foldl TypeAp (TypeVariable n) (map typeHintToType args)
   TypeHintApp first args -> foldl TypeAp (typeHintToType first) (map typeHintToType args)
   a :~> b -> typeHintToType a :-> typeHintToType b
   TypeHintConstraint _ body -> typeHintToType body
@@ -530,15 +529,13 @@ typeInferenceWithIO requireIO program programText = do
       ]
 
     initialFunctionTypes :: Program SourcePos -> Int -> [(Name, Scheme)]
-    initialFunctionTypes (Program [] [] _ _ _) _ = []
-    initialFunctionTypes (Program (Function _ name args _ : restFuncs) datas sigs cls instances) n =
-      (name, Scheme [] [] $ functionType n (Arity $ length args) Nothing)
-        : initialFunctionTypes (Program restFuncs datas sigs cls instances) (n+1)
-    initialFunctionTypes (Program funcs (DataDeclaration [] _dataTy _typeParams _ : restDatas) sigs cls instances) n =
-      initialFunctionTypes (Program funcs restDatas sigs cls instances) n
-    initialFunctionTypes (Program funcs (DataDeclaration ((x, args) : restDecls) dataTy typeParams deriv : restDatas) sigs cls instances) n =
-      (Name $ unTag x, constructorScheme typeParams (constructorArgTypes args) dataTy)
-      : initialFunctionTypes (Program funcs (DataDeclaration restDecls dataTy typeParams deriv : restDatas) sigs cls instances) (n+1)
+    initialFunctionTypes prog n =
+      zipWith (\f i -> (name f, Scheme [] [] $ functionType i (Arity $ length (args f)) Nothing))
+              (functions prog) [n..]
+      <> [ (Name $ unTag tag, constructorScheme (typeParameters dd) (constructorArgTypes args) (dataType dd))
+         | dd <- dataDeclarations prog
+         , (tag, args) <- declarations dd
+         ]
 
     constructorScheme :: [Name] -> [TypeRef] -> DataType -> Scheme
     constructorScheme typeParams typeRefs dataTy =

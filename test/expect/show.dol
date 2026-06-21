@@ -1,5 +1,5 @@
 -- EXPECT x = 7
 
-main = print $ "x = " <> show x
+main = putStrLn $ "x = " <> show x
 
 x = 7

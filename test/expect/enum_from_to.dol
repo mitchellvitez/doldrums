@@ -1,0 +1,2 @@
+-- EXPECT [5,6,7]
+main = print $ enumFromTo 5 7

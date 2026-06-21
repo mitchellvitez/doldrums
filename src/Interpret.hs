@@ -204,12 +204,39 @@ withEnv newEnv action = do
   modify $ \s -> s { env = oldEnv }
   pure result
 
--- | evaluate an Expr to weak head normal form. this is as far as `force` goes
+binaryOps :: Map Text (Expr -> Expr -> Eval Value)
+binaryOps = Map.fromList
+  [ ("<>", strBinOp)
+  , ("+", numBinOp (+) (+))
+  , ("-", numBinOp (-) (-))
+  , ("*", numBinOp (*) (*))
+  , ("/", numBinOp (div) (/))
+  , ("==", eqNeqFallback "==")
+  , ("/=", eqNeqFallback "/=")
+  , ("compare", compareFallback)
+  , ("writeFile", writeFileOp)
+  ]
+
+unaryOps :: Map Text (Expr -> Eval Value)
+unaryOps = Map.fromList
+  [ ("words", wordsPrim)
+  , ("lines", linesPrim)
+  , ("unwords", unwordsPrim)
+  , ("unlines", unlinesPrim)
+  , ("floor", floorPrim)
+  , ("ceiling", ceilingPrim)
+  , ("round", roundPrim)
+  , ("print", printOp)
+  , ("putStrLn", putStrLnOp)
+  , ("readFile", readFileOp)
+  , ("pure", pureOp)
+  ]
+
+-- | Evaluate an Expr to weak head normal form. this is as far as `force` goes
 whnf :: Expr -> Eval Value
 whnf (ExprLiteral l) = pure $ ValLiteral l
 whnf (ExprConstructor tag arity) = pure $ ValConstructor tag arity
 whnf (ExprLambda name body) = do
-  -- capture the current env in the closure
   currentEnv <- gets env
   pure $ ValClosure name body currentEnv
 whnf (ExprVariable name)
@@ -217,10 +244,9 @@ whnf (ExprVariable name)
       s <- liftIO getLine
       return $ ValLiteral (LiteralString (pack s))
   | otherwise = do
-      -- check if this is a typeclass method name first
       mMethod <- gets (Map.lookup name . methodEnv)
       case mMethod of
-        Just dispatchTable -> do
+        Just dispatchTable ->
           pure $ ValMethodDispatch name dispatchTable
         Nothing -> do
           currentEnv <- gets env
@@ -229,66 +255,45 @@ whnf (ExprVariable name)
             Nothing  -> throw $ RuntimeException $ "Unbound variable: " <> tshow name
 whnf (ExprLet bindings body) = do
   s <- get
-  let
-    -- to allow mutual recursion, write out all bindings as thunks
-    names = map fst bindings
-    exprs = map snd bindings
-    baseTid = unThunkId $ nextId s
-    tids = map ThunkId [baseTid .. baseTid + length bindings - 1]
-    recEnv = foldr (\(n, tid) e -> Map.insert n tid e) (env s) $ zip names tids
-    newHeap = foldr
-      (\(tid, expr) h -> IntMap.insert (unThunkId tid) (Thunk recEnv expr) h)
-      (heap s)
-      (zip tids exprs)
+  let names = map fst bindings
+      exprs = map snd bindings
+      baseTid = unThunkId $ nextId s
+      tids = map ThunkId [baseTid .. baseTid + length bindings - 1]
+      recEnv = foldr (\(n, tid) e -> Map.insert n tid e) (env s) $ zip names tids
+      newHeap = foldr
+        (\(tid, expr) h -> IntMap.insert (unThunkId tid) (Thunk recEnv expr) h)
+        (heap s)
+        (zip tids exprs)
   put s
     { heap = newHeap
     , nextId = ThunkId $ baseTid + length bindings
     , env = recEnv
     }
   whnf body
+
 -- binary operations
 whnf (ExprApplication (ExprApplication (ExprVariable (Name op)) a) b) =
-  case op of
-    -- primitive ops (typeclass-aware dispatch)
-    "<>" -> strBinOp a b
-    "+"  -> numBinOp (+) (+) a b
-    "-"  -> numBinOp (-) (-) a b
-    "*"  -> numBinOp (*) (*) a b
-    "/"  -> numBinOp (div) (/) a b
-    -- equality dispatches through method system; primitives handled directly
-    "==" -> eqNeqFallback "==" a b
-    "/=" -> eqNeqFallback "/=" a b
-    -- compare: try primitive first, then method dispatch
-    "compare" -> compareFallback a b
-    "writeFile" -> writeFileOp a b
-    _    -> doMethodBinaryOp op a b
+  case Map.lookup op binaryOps of
+    Just prim -> prim a b
+    Nothing   -> doMethodBinaryOp op a b
 
 -- unary operations
 whnf (ExprApplication (ExprVariable (Name op)) arg)
   | op == "show" = methodUnaryOp "show" arg showPrim
-  | op == "words" = wordsPrim arg
-  | op == "lines" = linesPrim arg
-  | op == "unwords" = unwordsPrim arg
-  | op == "unlines" = unlinesPrim arg
-  | op == "floor" = floorPrim arg
-  | op == "ceiling" = ceilingPrim arg
-  | op == "round" = roundPrim arg
-  | op == "print" = printOp arg
-  | op == "putStrLn" = putStrLnOp arg
-  | op == "readFile" = readFileOp arg
-  | op == "pure" = pureOp arg
-  | otherwise    = do
-      mMethod <- gets (Map.lookup (Name op) . methodEnv)
-      case mMethod of
-        Just dispatchTable ->
-          applyValue (ValMethodDispatch (Name op) dispatchTable) arg
-        Nothing -> do
-          currentEnv <- gets env
-          case Map.lookup (Name op) currentEnv of
-            Just tid -> do
-              funcVal <- force tid
-              applyValue funcVal arg
-            Nothing  -> throw $ RuntimeException $ "Unbound variable: " <> op
+  | otherwise = case Map.lookup op unaryOps of
+      Just prim -> prim arg
+      Nothing -> do
+        mMethod <- gets $ Map.lookup (Name op) . methodEnv
+        case mMethod of
+          Just dispatchTable ->
+            applyValue (ValMethodDispatch (Name op) dispatchTable) arg
+          Nothing -> do
+            currentEnv <- gets env
+            case Map.lookup (Name op) currentEnv of
+              Just tid -> do
+                funcVal <- force tid
+                applyValue funcVal arg
+              Nothing -> throw $ RuntimeException $ "Unbound variable: " <> op
 
 -- function applications
 whnf (ExprApplication func arg) = do
@@ -574,7 +579,6 @@ printOp arg = do
   val <- whnf arg
   str <- unpackValue val
   modify $ \s -> s { outputLines = str : outputLines s }
-  liftIO $ putStrLn (unpack str)
   wrapInIO $ ValConstructor (Tag "Unit") (Arity 0)
 
 putStrLnOp :: Expr -> Eval Value
@@ -583,7 +587,6 @@ putStrLnOp arg = do
   case val of
     ValLiteral (LiteralString str) -> do
       modify $ \st -> st { outputLines = str : outputLines st }
-      liftIO $ putStrLn (unpack str)
       wrapInIO $ ValConstructor (Tag "Unit") (Arity 0)
     _ -> throw $ RuntimeException "putStrLn requires a String"
 
@@ -601,18 +604,38 @@ pureOp arg = do
   val <- whnf arg
   wrapInIO val
 
+collectListElements :: Value -> Eval [Text]
+collectListElements v = case unApply v [] of
+  Right (tag, _, args)
+    | unTag tag == "Nil" -> pure []
+    | unTag tag == "Cons", [h, t] <- args -> do
+        hVal <- force h
+        hText <- unpackValue hVal
+        tVal <- force t
+        tTexts <- collectListElements tVal
+        pure (hText : tTexts)
+    | otherwise -> throw $ RuntimeException "Not a list"
+  Left _ -> throw $ RuntimeException "Not a list"
+
 unpackValue :: Value -> Eval Text
 unpackValue (ValLiteral (LiteralInt n)) = pure $ tshow n
-unpackValue (ValLiteral (LiteralString s)) = pure s
+unpackValue (ValLiteral (LiteralString s)) = pure $ tshow s
 unpackValue (ValLiteral (LiteralDouble f)) = pure $ tshow f
-unpackValue (ValConstructor tag (Arity 0)) = pure $ unTag tag
+unpackValue (ValConstructor tag (Arity 0))
+  | unTag tag == "Nil" = pure "[]"
+  | otherwise = pure $ unTag tag
 unpackValue (ValConstructor tag _) = pure $ "<partially applied " <> unTag tag <> ">"
 unpackValue (ValClosure _ _ _) = pure "<function>"
 unpackValue v = case unApply v [] of
-  Right (tag, _, args) -> do
-    argsText <- forM args $ \tid -> do
-      val <- force tid
-      innerText <- unpackValue val
-      pure $ if T.any (== ' ') innerText then "(" <> innerText <> ")" else innerText
-    pure $ T.unwords (unTag tag : argsText)
+  Right (tag, _, args)
+    | unTag tag == "Cons" -> do
+        elements <- collectListElements v
+        pure $ "[" <> T.intercalate "," elements <> "]"
+    | unTag tag == "Nil" -> pure "[]"
+    | otherwise -> do
+        argsText <- forM args $ \tid -> do
+          val <- force tid
+          innerText <- unpackValue val
+          pure $ if T.any (== ' ') innerText then "(" <> innerText <> ")" else innerText
+        pure $ T.unwords (unTag tag : argsText)
   Left _ -> pure $ "Incomplete evaluation: " <> tshow v

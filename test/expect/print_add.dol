@@ -1,0 +1,2 @@
+-- EXPECT 15
+main = print $ 7 + 8

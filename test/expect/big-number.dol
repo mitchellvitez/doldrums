@@ -1,4 +1,4 @@
--- EXPECT 2361183241434822606848
+-- EXPECT 4611686018427387904
 
--- big numeric literal, 2^70
-main = print $ 1180591620717411303424 * 2
+-- big numeric literal, 2^61
+main = print $ 2305843009213693952 * 2

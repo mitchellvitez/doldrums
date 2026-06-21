@@ -32,7 +32,7 @@ testParserFail parser input =
   parse parser "" input `shouldSatisfy` isLeft
 
 parserSpec :: Spec
-parserSpec = describe "parsing" $ do
+parserSpec = parallel $ describe "parsing" $ do
     it "parseInt" $ do
       testParser parseExprLiteral "42" (ExprLiteral (LiteralInt 42))
       testParser parseExprLiteral "0" (ExprLiteral (LiteralInt 0))
