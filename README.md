@@ -14,11 +14,11 @@ There are many examples of working programs in `test/expect/*.dol` (and expected
 
 ### Structure
 
-Compilation is split into several stages, and the code is split as well. The AST definition of the language lives in the `Language` module. Parsing happens in `Parse`, that syntax tree is fixed by `FixAst` and typechecking happens in `Typecheck`. The `Interpret` module actually evaluates the program. 
+Compilation is split into several stages, and the code is split as well. The AST definition of the language lives in the `Language` module. Parsing happens in `Parse`, that syntax tree is fixed by `FixAst` and typechecking happens in `Typecheck`. The `Interpret` module actually evaluates the program (if the `--compile` flag is not on). 
 
-The `Graphviz` module produces visualizations of `Expr` syntax trees, useful for debugging or inspection. `STG` lowers Doldrums `Expr` to the spineless tagless G-machine, which is what Haskell does with its `Core` (before Cmm and LLVM).
+The `Graphviz` module produces visualizations of `Expr` syntax trees, useful for debugging or inspection. For compilation, `STG` lowers Doldrums `Expr` to the spineless tagless G-machine, which is what Haskell does with its `Core` (before Cmm and LLVM). `LLVM` produces LLVM IR as text in a `.ll` file, and links against the `runtime.rs` Doldrums runtime library.
 
-The `runBase` function in `Lib` performs each stage of the compilation pipeline. In order, it parses a small prelude (written in Doldrums), reads an input file, parses, typechecks, evaluates, and shows the program's result.
+The `execute` function in `Lib` performs each stage of the compilation pipeline. In order, it parses a small prelude (written in Doldrums), reads an input file, parses, typechecks, evaluates, and shows the program's result.
 
 ## The Doldrums language
 
