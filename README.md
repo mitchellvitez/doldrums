@@ -256,10 +256,10 @@ x = 10 `mod` 2
 Operator sections let us apply any combination of the arguments to an infix operator.
 
 ```hs
-(+1) -- right
-(1+) -- left
-1+1  -- both
-(+)  -- neither
+(1+)  -- left
+(+1)  -- right
+(1+1) -- both
+(+)   -- neither
 ```
 
 ### Do notation
@@ -274,6 +274,20 @@ main = do
   putStrLn $ "Nice to meet you, " <> name
 ```
 
+## Main differences from Haskell
+
+- Haskell's `String` type is a singly-linked linked list of characters (`[Char]`). Doldrums uses Haskell's `Text` as its representation for `String` in the interpreter, and allocates a `*const u8` with a specified length in the compiler.
+- Haskell has an intermediate language between STG and LLVM called "C minus minus" (Cmm). Doldrums goes straight from STG lowering to LLVM generation.
+- Doldrums does not have a garbage collector.
+- Doldrums programs are single-threaded.
+- Haskell typeclasses use dictionary passing. Doldrums uses "type tags" to decorate each method name.
+- The Doldrums runtime is written in Rust.
+- In Doldrums' compiled mode, every value is a fixed-length struct. There is no unboxing.
+- Doldrums lacks all of Haskell's "advanced" features:
+  - type system shenanigans
+  - Template Haskell (compile-time metaprogramming)
+  - FFI
+
 ## Parsing
 
 The parser uses [Megaparsec](https://hackage.haskell.org/package/megaparsec) and [`makeExprParser`](https://hackage.haskell.org/package/parser-combinators-1.3.0/docs/Control-Monad-Combinators-Expr.html#v:makeExprParser) from `parser-combinators`.
@@ -286,7 +300,7 @@ Here's a simplified call graph of the parsing code, showing its structure:
 
 The list of built-in Doldrums types is short: `Int`, `Double`, `String`, `Tagged` (for user-defined datatypes), `TypeVariable`, and `:->` (the function type).
 
-`Prelude.dol` defines `Bool`, `Ordering`, `Unit`, `Maybe`, `Either`, and `List` types.
+`Prelude.dol` defines `Bool`, `Ordering`, `Unit`, `Maybe`, `Either`, `List`, and `TupleN` (with `N` from 2 to 5) types.
 
 Doldrums uses Hindley-Milner style type inference to ensure that certain kinds of invalid programs aren't allowed. For example, this program will fail to typecheck:
 
