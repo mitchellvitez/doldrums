@@ -134,6 +134,24 @@ addInstanceMethodsAsFunctions prog@Program{..} =
       | (methodName, entries) <- Map.toList methodInstances
       ]
 
+    typeIdForHint :: TypeHint -> Integer
+    typeIdForHint TypeHintInt = 0
+    typeIdForHint TypeHintString = 1
+    typeIdForHint TypeHintDouble = 2
+    typeIdForHint (TypeHintConstructor dt) =
+      let typeName = unDataType dt
+          tags = case Map.lookup typeName typeCtorTags of
+                   Just ts -> ts
+                   Nothing -> error $ "Unknown data type: " <> unpack typeName
+      in 100 + toInteger (minimum tags)
+    typeIdForHint (TypeHintApp (TypeHintConstructor dt) _) =
+      let typeName = unDataType dt
+          tags = case Map.lookup typeName typeCtorTags of
+                   Just ts -> ts
+                   Nothing -> error $ "Unknown data type: " <> unpack typeName
+      in 100 + toInteger (minimum tags)
+    typeIdForHint _ = error "Unknown type hint for method dispatch"
+
 genDispatch :: Text -> [(Name, Integer, TypeHint)] -> Function ()
 genDispatch _methodName entries =
   let argName = Name "__arg__"
@@ -154,24 +172,6 @@ buildDispatch ((mangledName, typeId, _hint):rest) arg =
        , Alternative (PatternVar (Name "_"))
                      (buildDispatch rest arg)
        ]
-
-typeIdForHint :: TypeHint -> Integer
-typeIdForHint TypeHintInt = 0
-typeIdForHint TypeHintString = 1
-typeIdForHint TypeHintDouble = 2
-typeIdForHint (TypeHintConstructor dt) =
-  let typeName = unDataType dt
-      tags = case Map.lookup typeName typeCtorTags of
-               Just ts -> ts
-               Nothing -> error $ "Unknown data type: " <> unpack typeName
-  in 100 + toInteger (minimum tags)
-typeIdForHint (TypeHintApp (TypeHintConstructor dt) _) =
-  let typeName = unDataType dt
-      tags = case Map.lookup typeName typeCtorTags of
-               Just ts -> ts
-               Nothing -> error $ "Unknown data type: " <> unpack typeName
-  in 100 + toInteger (minimum tags)
-typeIdForHint _ = error "Unknown type hint for method dispatch"
 
 buildDataTypeCtorTags :: [DataDeclaration] -> Map.Map Text [Int]
 buildDataTypeCtorTags decls =
