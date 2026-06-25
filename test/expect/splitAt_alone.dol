@@ -1,2 +1,2 @@
--- EXPECT Tuple2 [1,2] [3,4]
+-- EXPECT ([1,2], [3,4])
 main = print $ splitAt 2 [1,2,3,4]

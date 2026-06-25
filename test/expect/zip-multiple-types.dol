@@ -1,0 +1,3 @@
+-- EXPECT [(1, "a"),(2, "b")]
+
+main = print $ zip [1, 2] ["a", "b"]

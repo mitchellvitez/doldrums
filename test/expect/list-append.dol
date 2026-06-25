@@ -1,0 +1,2 @@
+-- EXPECT [1,2,3,4]
+main = print $ append [1, 2] [3, 4]

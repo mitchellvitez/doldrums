@@ -1,0 +1,6 @@
+-- EXPECT 31
+main = print (f 5)
+  where
+    f x = g x + h x
+    g x = x * x
+    h x = x + 1

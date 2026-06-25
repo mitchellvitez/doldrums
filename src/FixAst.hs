@@ -92,35 +92,69 @@ combineGroup _ = error "invalid input to combineGroup"
 buildClauses :: a -> [Name] -> [([Pattern], AnnotatedExpr a)] -> AnnotatedExpr a
 buildClauses _ [var] alts =
   AnnExprCase ann (AnnExprVariable ann var)
-    [Alternative pat body | ([pat], body) <- alts]
+    [Alternative pat body | ([pat], body) <- flatAlts]
   where
     ann = annotation . snd $ fromMaybe (error "empty case expression") (listToMaybe alts)
+    grouped = Map.elems $ Map.fromListWith (<>)
+      [ (patternGroupKey p, [([p], body)])
+      | ([p], body) <- alts
+      ]
+    (catchalls, specifics) = partition firstPatIsCatchAll grouped
+    flatAlts = concatMap flattenGroup (specifics <> catchalls)
+    firstPatIsCatchAll :: [([Pattern], AnnotatedExpr a)] -> Bool
+    firstPatIsCatchAll (((pat:_), _):_) = isCatchAllPattern pat
+    firstPatIsCatchAll _                = False
+    flattenGroup altGroup@(([firstPat], _):_)
+      = case firstPat of
+          PatternConstructor tag _ ->
+            if any (\(pats, _) -> any hasNestedConstructor pats) altGroup
+            then
+              let PatternConstructor _ innerPats = firstPat
+                  numInner = length innerPats
+                  freshVars = [Name $ "ufv" <> T.pack (show i) | i <- [0..numInner - 1]]
+                  freshPat = [PatternConstructor tag [PatternVar v | v <- freshVars]]
+                  innerBodies = [(innerPats', body') | ([PatternConstructor _ innerPats'], body') <- altGroup]
+                  innerBody = buildClauses ann freshVars innerBodies
+              in [(freshPat, innerBody)]
+            else altGroup
+          _ -> altGroup
+    flattenGroup altGroup = altGroup
+
 buildClauses annot (var:vars) alts =
-  let grouped = Map.elems $ Map.fromListWith
-        (\(p1, s1) (p2, s2) -> (chooseRepresentative p1 p2, s1 <> s2))
-        [ (patternGroupKey p, (p, [(pats, body)])) | (p:pats, body) <- alts]
-
-      chooseRepresentative p1 p2 = case (p1, p2) of
-        (PatternVar _, _) -> p1
-        (_, PatternVar _) -> p2
-        _ -> p1
-
-      patternGroupKey PatternWildcard = CatchAllKey
-      patternGroupKey (PatternVar _) = CatchAllKey
-      patternGroupKey (PatternLiteral l) = LiteralKey (T.pack $ show l)
-      patternGroupKey (PatternConstructor t _) = ConstructorKey t
-      patternGroupKey (PatternRecord t _) = ConstructorKey t
-      patternGroupKey (PatternRecordWildcard t) = ConstructorKey t
-
-      isCatchAllPattern PatternWildcard = True
-      isCatchAllPattern (PatternVar _) = True
-      isCatchAllPattern _ = False
-
-      (catchalls, specifics) = partition (isCatchAllPattern . fst) grouped
-
-  in AnnExprCase annot (AnnExprVariable annot var)
+  AnnExprCase annot (AnnExprVariable annot var)
     [Alternative pat (buildClauses annot vars subAlts) | (pat, subAlts) <- specifics <> catchalls]
+  where
+    grouped = Map.elems $ Map.fromListWith
+      (\(p1, s1) (p2, s2) -> (chooseRepresentative p1 p2, s1 <> s2))
+      [ (patternGroupKey p, (p, [(pats, body)])) | (p:pats, body) <- alts]
+    (catchalls, specifics) = partition (isCatchAllPattern . fst) grouped
+
 buildClauses _ _ _ = error "unhandled build clauses"
+
+patternGroupKey :: Pattern -> PatternGroupKey
+patternGroupKey PatternWildcard = CatchAllKey
+patternGroupKey (PatternVar _) = CatchAllKey
+patternGroupKey (PatternLiteral l) = LiteralKey (T.pack $ show l)
+patternGroupKey (PatternConstructor t _) = ConstructorKey t
+patternGroupKey (PatternRecord t _) = ConstructorKey t
+patternGroupKey (PatternRecordWildcard t) = ConstructorKey t
+
+isCatchAllPattern :: Pattern -> Bool
+isCatchAllPattern PatternWildcard = True
+isCatchAllPattern (PatternVar _) = True
+isCatchAllPattern _ = False
+
+hasNestedConstructor :: Pattern -> Bool
+hasNestedConstructor (PatternConstructor _ inner) = any isConstructor inner
+  where isConstructor (PatternConstructor _ _) = True
+        isConstructor _ = False
+hasNestedConstructor _ = False
+
+chooseRepresentative :: Pattern -> Pattern -> Pattern
+chooseRepresentative p1 p2 = case (p1, p2) of
+  (PatternVar _, _) -> p1
+  (_, PatternVar _) -> p2
+  _ -> p1
 
 data PatternGroupKey = CatchAllKey | LiteralKey Text | ConstructorKey Tag
   deriving (Eq, Ord)

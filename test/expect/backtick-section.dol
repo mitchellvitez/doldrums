@@ -1,0 +1,5 @@
+-- EXPECT True
+elem x xs = case xs of
+  [] -> False
+  (y:ys) -> x == y || elem x ys
+main = print $ (1 `elem`) [1, 2, 3]

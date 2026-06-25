@@ -1,0 +1,2 @@
+-- EXPECT Just (Just 5)
+main = print $ Just (Just 5)

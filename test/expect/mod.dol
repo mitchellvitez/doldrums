@@ -1,0 +1,2 @@
+-- EXPECT 2
+main = print $ mod 17 5

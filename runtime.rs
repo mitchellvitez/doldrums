@@ -715,24 +715,37 @@ fn value_to_string(v: *mut Value) -> String {
                 let num_args = val.b;
                 let args = val.c as *mut *mut Value;
                 let name_ptr = *args as *const c_char;
-                let mut result = if name_ptr.is_null() {
+                let name = if name_ptr.is_null() {
                     format!("<constructor {}>", val.a)
                 } else {
                     CStr::from_ptr(name_ptr).to_str().unwrap().to_string()
                 };
-                for i in 0..num_args as usize {
-                    result.push(' ');
-                    let arg_val = force(*args.add(i + 1));
-                    let arg_str = value_to_string(arg_val);
-                    if needs_parens(arg_val) {
-                        result.push('(');
-                        result.push_str(&arg_str);
-                        result.push(')');
-                    } else {
+                if name.starts_with("Tuple") && name.len() > 5 {
+                    let mut result = String::from("(");
+                    for i in 0..num_args as usize {
+                        if i > 0 { result.push_str(", "); }
+                        let arg_val = force(*args.add(i + 1));
+                        let arg_str = value_to_string(arg_val);
                         result.push_str(&arg_str);
                     }
+                    result.push(')');
+                    result
+                } else {
+                    let mut result = name;
+                    for i in 0..num_args as usize {
+                        result.push(' ');
+                        let arg_val = force(*args.add(i + 1));
+                        let arg_str = value_to_string(arg_val);
+                        if needs_parens(arg_val) {
+                            result.push('(');
+                            result.push_str(&arg_str);
+                            result.push(')');
+                        } else {
+                            result.push_str(&arg_str);
+                        }
+                    }
+                    result
                 }
-                result
             }
             TAG_UNIT => "()".to_string(),
             TAG_FUNCTION => "<function>".to_string(),

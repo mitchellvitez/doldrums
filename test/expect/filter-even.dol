@@ -1,0 +1,2 @@
+-- EXPECT [2,4,6,8,10]
+main = print $ filter even [1..10]

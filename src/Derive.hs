@@ -81,19 +81,19 @@ genEq :: [(Tag, [ConstructorArg])] -> AnnotatedExpr ()
 genEq constructors =
   let x = Name "x"
       y = Name "y"
-  in exprLam x $ exprLam y $ eqCaseOnX constructors x y
+  in ExprLambda x . ExprLambda y $ eqCaseOnX constructors x y
 
 genNeq :: [(Tag, [ConstructorArg])] -> AnnotatedExpr ()
 genNeq _ =
   let x = Name "x"
       y = Name "y"
-      eqExpr = exprApp (exprApp (exprVar (Name "==")) (exprVar x)) (exprVar y)
-      notExpr = exprApp (exprVar (Name "not")) eqExpr
-  in exprLam x $ exprLam y $ notExpr
+      eqExpr = ExprApplication (ExprApplication (ExprVariable (Name "==")) (ExprVariable x)) (ExprVariable y)
+      notExpr = ExprApplication (ExprVariable (Name "not")) eqExpr
+  in ExprLambda x $ ExprLambda y $ notExpr
 
 eqCaseOnX :: [(Tag, [ConstructorArg])] -> Name -> Name -> AnnotatedExpr ()
 eqCaseOnX constructors x y =
-  exprCase (exprVar x)
+  ExprCase (ExprVariable x)
     [ Alternative (PatternConstructor tag (map (PatternVar . xArg tag) [0..n-1]))
         (eqCaseOnY tag n constructors y)
     | (tag, args) <- constructors
@@ -102,7 +102,7 @@ eqCaseOnX constructors x y =
 
 eqCaseOnY :: Tag -> Int -> [(Tag, [ConstructorArg])] -> Name -> AnnotatedExpr ()
 eqCaseOnY tg _ constructors y =
-  exprCase (exprVar y)
+  ExprCase (ExprVariable y)
     [ Alternative (PatternConstructor tag2 (map (PatternVar . yArg tag2) [0..n2-1]))
         (if tag2 == tg then eqAndArgs tg n2 else boolFalse)
     | (tag2, args2) <- constructors
@@ -112,7 +112,7 @@ eqCaseOnY tg _ constructors y =
 eqAndArgs :: Tag -> Int -> AnnotatedExpr ()
 eqAndArgs _tag 0 = boolTrue
 eqAndArgs tag n =
-  let eqPair (xa, ya) = exprApp (exprApp (exprVar (Name "==")) (exprVar xa)) (exprVar ya)
+  let eqPair (xa, ya) = ExprApplication (ExprApplication (ExprVariable (Name "==")) (ExprVariable xa)) (ExprVariable ya)
   in foldl1 exprAnd $ map eqPair $ zip (map (xArg tag) [0..n-1]) (map (yArg tag) [0..n-1])
 
 -- === Ord ===
@@ -137,14 +137,14 @@ genCompare :: [(Tag, [ConstructorArg])] -> AnnotatedExpr ()
 genCompare constructors =
   let x = Name "x"
       y = Name "y"
-  in exprLam x $ exprLam y $ compareCaseOnX constructors x y
+  in ExprLambda x $ ExprLambda y $ compareCaseOnX constructors x y
 
 genOpFromCompare :: Text -> Tag -> AnnotatedExpr ()
 genOpFromCompare _ tag =
   let x = Name "x"
       y = Name "y"
-  in exprLam x $ exprLam y $
-       exprCase (exprApp (exprApp (exprVar (Name "compare")) (exprVar x)) (exprVar y))
+  in ExprLambda x $ ExprLambda y $
+       ExprCase (ExprApplication (ExprApplication (ExprVariable (Name "compare")) (ExprVariable x)) (ExprVariable y))
          [ Alternative (PatternConstructor tag []) boolTrue
          , Alternative PatternWildcard boolFalse
          ]
@@ -153,8 +153,8 @@ genOpFromCompareNe :: Tag -> Tag -> AnnotatedExpr ()
 genOpFromCompareNe tag1 tag2 =
   let x = Name "x"
       y = Name "y"
-  in exprLam x $ exprLam y $
-       exprCase (exprApp (exprApp (exprVar (Name "compare")) (exprVar x)) (exprVar y))
+  in ExprLambda x $ ExprLambda y $
+       ExprCase (ExprApplication (ExprApplication (ExprVariable (Name "compare")) (ExprVariable x)) (ExprVariable y))
          [ Alternative (PatternConstructor tag1 []) boolTrue
          , Alternative (PatternConstructor tag2 []) boolTrue
          , Alternative PatternWildcard boolFalse
@@ -163,7 +163,7 @@ genOpFromCompareNe tag1 tag2 =
 compareCaseOnX :: [(Tag, [ConstructorArg])] -> Name -> Name -> AnnotatedExpr ()
 compareCaseOnX constructors x y =
   let tagOrder = Map.fromList (zip (map fst constructors) [0 :: Int ..])
-  in exprCase (exprVar x)
+  in ExprCase (ExprVariable x)
        [ Alternative (PatternConstructor tag (map (PatternVar . xArg tag) [0..n-1]))
            (compareCaseOnY tag n constructors y tagOrder)
        | (tag, args) <- constructors
@@ -172,7 +172,7 @@ compareCaseOnX constructors x y =
 
 compareCaseOnY :: Tag -> Int -> [(Tag, [ConstructorArg])] -> Name -> Map.Map Tag Int -> AnnotatedExpr ()
 compareCaseOnY tg _ constructors y tagOrder =
-  exprCase (exprVar y)
+  ExprCase (ExprVariable y)
     [ Alternative (PatternConstructor tag2 (map (PatternVar . yArg tag2) [0..n2-1]))
         (compareTwo tg tag2 n2 tagOrder)
     | (tag2, args2) <- constructors
@@ -193,13 +193,13 @@ compareTwo tag1 tag2 n2 tagOrder
 compareArgs :: Tag -> Int -> AnnotatedExpr ()
 compareArgs _tag (-1) = ordEQ
 compareArgs tag 0 =
-  exprApp (exprApp (exprVar (Name "compare")) (exprVar (xArg tag 0))) (exprVar (yArg tag 0))
+  ExprApplication (ExprApplication (ExprVariable (Name "compare")) (ExprVariable (xArg tag 0))) (ExprVariable (yArg tag 0))
 compareArgs tag n =
   let a = xArg tag n
       b = yArg tag n
-      first = exprApp (exprApp (exprVar (Name "compare")) (exprVar a)) (exprVar b)
+      first = ExprApplication (ExprApplication (ExprVariable (Name "compare")) (ExprVariable a)) (ExprVariable b)
       rest = compareArgs tag (n - 1)
-  in exprCase first
+  in ExprCase first
        [ Alternative (PatternConstructor (Tag "EQ") []) rest
        , Alternative (PatternConstructor (Tag "LT") []) ordLT
        , Alternative (PatternConstructor (Tag "GT") []) ordGT
@@ -220,7 +220,7 @@ deriveShow dd =
 genShow :: [(Tag, [ConstructorArg])] -> AnnotatedExpr ()
 genShow constructors =
   let x = Name "x"
-  in exprLam x $ exprCase (exprVar x)
+  in ExprLambda x $ ExprCase (ExprVariable x)
        [ Alternative (PatternConstructor tag (map (PatternVar . showArg tag) [0..n-1]))
            (showAlt tag n)
        | (tag, args) <- constructors
@@ -231,30 +231,15 @@ showArg :: Tag -> Int -> Name
 showArg (Tag t) i = Name $ "s" <> t <> T.pack (show i)
 
 showAlt :: Tag -> Int -> AnnotatedExpr ()
-showAlt (Tag tag) 0 = exprLit (LiteralString tag)
+showAlt (Tag tag) 0 = ExprLiteral (LiteralString tag)
 showAlt (Tag tag) n =
   let argNames = [showArg (Tag tag) i | i <- [0..n-1]]
-      tagStr = exprLit (LiteralString tag)
-      showns = [exprApp (exprVar (Name "show")) (exprVar a) | a <- argNames]
-      parts = tagStr : [exprApp (exprApp (exprVar (Name "<>")) (exprLit (LiteralString " "))) s | s <- showns]
-  in foldl1 (\l r -> exprApp (exprApp (exprVar (Name "<>")) l) r) parts
+      tagStr = ExprLiteral (LiteralString tag)
+      showns = [ExprApplication (ExprVariable (Name "show")) (ExprVariable a) | a <- argNames]
+      parts = tagStr : [ExprApplication (ExprApplication (ExprVariable (Name "<>")) (ExprLiteral (LiteralString " "))) s | s <- showns]
+  in foldl1 (\l r -> ExprApplication (ExprApplication (ExprVariable (Name "<>")) l) r) parts
 
 -- === Expression builders ===
-
-exprVar :: Name -> AnnotatedExpr ()
-exprVar = AnnExprVariable ()
-
-exprLit :: Literal -> AnnotatedExpr ()
-exprLit = AnnExprLiteral ()
-
-exprApp :: AnnotatedExpr () -> AnnotatedExpr () -> AnnotatedExpr ()
-exprApp = AnnExprApplication ()
-
-exprLam :: Name -> AnnotatedExpr () -> AnnotatedExpr ()
-exprLam = AnnExprLambda ()
-
-exprCase :: AnnotatedExpr () -> [CaseAlternative ()] -> AnnotatedExpr ()
-exprCase = AnnExprCase ()
 
 boolTrue :: AnnotatedExpr ()
 boolTrue = AnnExprConstructor () (Tag "True") (Arity 0)

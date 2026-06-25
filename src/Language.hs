@@ -157,12 +157,11 @@ data Pattern
   deriving (Eq, Show)
 
 patternNames :: Pattern -> [Name]
-patternNames PatternWildcard = []
 patternNames (PatternVar n) = [n]
 patternNames (PatternLiteral _) = []
 patternNames (PatternConstructor _ ps) = concatMap patternNames ps
 patternNames (PatternRecord _ fields) = concatMap (patternNames . snd) fields
-patternNames (PatternRecordWildcard _) = []
+patternNames _ = []
 
 -- case name, variables to unpack, body
 data CaseAlternative a = Alternative Pattern (AnnotatedExpr a)

@@ -242,24 +242,15 @@ whnf (ExprLambda name body) = do
 whnf (ExprVariable name)
   | name == Name "getLine" = do
       s <- liftIO getLine
-      return $ ValLiteral (LiteralString (pack s))
-  | otherwise = do
-      mMethod <- gets (Map.lookup name . methodEnv)
-      case mMethod of
-        Just dispatchTable ->
-          pure $ ValMethodDispatch name dispatchTable
-        Nothing -> do
-          currentEnv <- gets env
-          case Map.lookup name currentEnv of
-            Just tid -> force tid
-            Nothing  -> throw $ RuntimeException $ "Unbound variable: " <> tshow name
+      pure $ ValLiteral (LiteralString (pack s))
+  | otherwise = lookupVariable name
 whnf (ExprLet bindings body) = do
   s <- get
   let names = map fst bindings
       exprs = map snd bindings
       baseTid = unThunkId $ nextId s
       tids = map ThunkId [baseTid .. baseTid + length bindings - 1]
-      recEnv = foldr (\(n, tid) e -> Map.insert n tid e) (env s) $ zip names tids
+      recEnv = foldr (\(n, tid) env' -> Map.insert n tid env') (env s) $ zip names tids
       newHeap = foldr
         (\(tid, expr) h -> IntMap.insert (unThunkId tid) (Thunk recEnv expr) h)
         (heap s)
@@ -270,88 +261,97 @@ whnf (ExprLet bindings body) = do
     , env = recEnv
     }
   whnf body
-
--- binary operations
 whnf (ExprApplication (ExprApplication (ExprVariable (Name op)) a) b) =
   case Map.lookup op binaryOps of
     Just prim -> prim a b
     Nothing   -> doMethodBinaryOp op a b
-
--- unary operations
 whnf (ExprApplication (ExprVariable (Name op)) arg)
   | op == "show" = methodUnaryOp "show" arg showPrim
   | otherwise = case Map.lookup op unaryOps of
       Just prim -> prim arg
       Nothing -> do
-        mMethod <- gets $ Map.lookup (Name op) . methodEnv
-        case mMethod of
-          Just dispatchTable ->
-            applyValue (ValMethodDispatch (Name op) dispatchTable) arg
-          Nothing -> do
-            currentEnv <- gets env
-            case Map.lookup (Name op) currentEnv of
-              Just tid -> do
-                funcVal <- force tid
-                applyValue funcVal arg
-              Nothing -> throw $ RuntimeException $ "Unbound variable: " <> op
-
--- function applications
+        funcVal <- lookupVariable (Name op)
+        applyValue funcVal arg
 whnf (ExprApplication func arg) = do
   funcVal <- whnf func
   applyValue funcVal arg
--- case expressions
 whnf (ExprCase scrutinee alts) = do
   scrutVal <- whnf scrutinee
   case unApply scrutVal [] of
-    Right (tag, arity, argThunks) -> do
-      let
-        matchingAlt = find (\(Alternative pat _) -> case pat of
-          PatternConstructor altTag _ -> altTag == tag
-          PatternVar _ -> True
-          PatternWildcard -> True
-          _ -> False) alts
-        altList = [unTag t | Alternative (PatternConstructor t _) _ <- alts]
-      case matchingAlt of
-        Just (Alternative (PatternConstructor _ argPats) altBody) -> do
-          when (length argThunks /= unArity arity) $
-            throw $ RuntimeException $ "Constructor not fully applied: " <> unTag tag
-          when (length argPats /= length argThunks) $
-            throw $ RuntimeException $ "Pattern arity mismatch for constructor: " <> unTag tag
-          let pairs = [(n, t) | (pat, t) <- zip argPats argThunks, n <- patternNames pat]
-          currentEnv <- gets env
-          let patternEnv = foldr (\(n, t) e -> Map.insert n t e) currentEnv pairs
-          withEnv patternEnv $ whnf altBody
-        Just (Alternative (PatternVar n) altBody) -> do
-          currentEnv <- gets env
-          tid <- newThunkInCurrentEnv scrutinee
-          let patternEnv = Map.insert n tid currentEnv
-          withEnv patternEnv $ whnf altBody
-        Just (Alternative PatternWildcard altBody) -> do
-          whnf altBody
-        Nothing ->
-          throw $ RuntimeException $ T.concat ["Non-exhaustive patterns for tag: ", unTag tag, " (available: ", T.intercalate ", " altList, ")"]
-        _ -> throw $ RuntimeException "Unexpected pattern type"
-    Left _ -> do
-      let
-        matchingAlt = find (\(Alternative pat _) -> case pat of
-          PatternLiteral patLit -> case scrutVal of
-            ValLiteral valLit -> patLit == valLit
-            _ -> False
-          PatternVar _ -> True
-          PatternWildcard -> True
-          _ -> False) alts
-      case matchingAlt of
-        Nothing -> throw $ RuntimeException "Non-exhaustive patterns"
-        Just (Alternative pat altBody) -> do
-          currentEnv <- gets env
-          patternEnv <- case pat of
-            PatternVar n -> do
-              tid <- newThunkInCurrentEnv scrutinee
-              pure $ Map.insert n tid currentEnv
-            _ -> pure currentEnv
-          withEnv patternEnv $ whnf altBody
--- the above should be exhaustive
+    Right (tag, arity, argThunks) -> matchConstructor tag arity argThunks scrutinee alts
+    Left _ -> matchValue scrutVal scrutinee alts
 whnf x = error $ "Failed pattern match exhaustiveness: " <> show x
+
+lookupVariable :: Name -> Eval Value
+lookupVariable name = do
+  currentEnv <- gets env
+  case Map.lookup name currentEnv of
+    Just tid -> force tid
+    Nothing  -> do
+      mMethod <- gets (Map.lookup name . methodEnv)
+      case mMethod of
+        Just dispatchTable -> pure $ ValMethodDispatch name dispatchTable
+        Nothing  -> throw $ RuntimeException $ "Unbound variable: " <> tshow name
+
+matchConstructor :: Tag -> Arity -> [ThunkId] -> Expr -> [CaseAlternative ()] -> Eval Value
+matchConstructor tag arity argThunks scrutinee alts = do
+  let matchingAlt = find isMatchingAlt alts
+      isMatchingAlt (Alternative pat _) = case pat of
+        PatternConstructor altTag _ -> altTag == tag
+        PatternVar _ -> True
+        PatternWildcard -> True
+        _ -> False
+      altList = [unTag t | Alternative (PatternConstructor t _) _ <- alts]
+  case matchingAlt of
+    Just (Alternative (PatternConstructor _ argPats) altBody) -> do
+      when (length argThunks /= unArity arity) $
+        throw $ RuntimeException $ "Constructor not fully applied: " <> unTag tag
+      when (length argPats /= length argThunks) $
+        throw $ RuntimeException $ "Pattern arity mismatch for constructor: " <> unTag tag
+      let pairs = [(n, t) | (pat, t) <- zip argPats argThunks, n <- patternNames pat]
+      currentEnv <- gets env
+      let patternEnv = foldr (\(n, t) env' -> Map.insert n t env') currentEnv pairs
+      withEnv patternEnv $ whnf altBody
+    Just (Alternative (PatternVar n) altBody) -> do
+      currentEnv <- gets env
+      tid <- newThunkInCurrentEnv scrutinee
+      let patternEnv = Map.insert n tid currentEnv
+      withEnv patternEnv $ whnf altBody
+    Just (Alternative PatternWildcard altBody) ->
+      whnf altBody
+    Nothing ->
+      throw $ RuntimeException $ T.concat ["Non-exhaustive patterns for tag: ", unTag tag, " (available: ", T.intercalate ", " altList, ")"]
+    _ -> throw $ RuntimeException "Unexpected pattern type"
+
+matchValue :: Value -> Expr -> [CaseAlternative ()] -> Eval Value
+matchValue scrutVal scrutinee alts = do
+  let matchingAlt = find isMatchingAlt alts
+      isMatchingAlt (Alternative pat _) = case pat of
+        PatternConstructor t _ -> case scrutVal of
+          ValConstructor ct _ -> t == ct
+          _ -> False
+        PatternLiteral patLit -> case scrutVal of
+          ValLiteral valLit -> patLit == valLit
+          _ -> False
+        PatternVar _ -> True
+        PatternWildcard -> True
+        _ -> False
+  case matchingAlt of
+    Nothing -> do
+      currentEnv <- gets env
+      throw $ RuntimeException $ T.concat
+        [ "Non-exhaustive patterns for value: ", T.pack (show scrutVal)
+        , " in case with alternatives: ", T.pack (show alts)
+        , " (env keys: ", T.pack (show $ Map.keys currentEnv)
+        , ")"]
+    Just (Alternative pat altBody) -> do
+      currentEnv <- gets env
+      patternEnv <- case pat of
+        PatternVar n -> do
+          tid <- newThunkInCurrentEnv scrutinee
+          pure $ Map.insert n tid currentEnv
+        _ -> pure currentEnv
+      withEnv patternEnv $ whnf altBody
 
 -- primitive equality for Int/Double/String, otherwise instance method
 eqNeqFallback :: Text -> Expr -> Expr -> Eval Value
@@ -360,13 +360,13 @@ eqNeqFallback op a b = do
   valB <- whnf b
   let boolResult v = pure $ ValConstructor (if v then Tag "True" else Tag "False") (Arity 0)
   case (valA, valB) of
-    (ValLiteral (LiteralInt n), ValLiteral (LiteralInt m)) ->
-      boolResult $ case op of "==" -> n == m; _ -> n /= m
-    (ValLiteral (LiteralDouble x), ValLiteral (LiteralDouble y)) ->
-      boolResult $ case op of "==" -> x == y; _ -> x /= y
-    (ValLiteral (LiteralString s), ValLiteral (LiteralString t)) ->
-      boolResult $ case op of "==" -> s == t; _ -> s /= t
-    _ -> doMethodBinaryOp op a b
+      (ValLiteral (LiteralInt n), ValLiteral (LiteralInt m)) ->
+        boolResult $ case op of "==" -> n == m; _ -> n /= m
+      (ValLiteral (LiteralDouble x), ValLiteral (LiteralDouble y)) ->
+        boolResult $ case op of "==" -> x == y; _ -> x /= y
+      (ValLiteral (LiteralString s), ValLiteral (LiteralString t)) ->
+        boolResult $ case op of "==" -> s == t; _ -> s /= t
+      _ -> doMethodBinaryOp op a b
 
 -- primitive compare for Int/Double/String, otherwise instance method
 compareFallback :: Expr -> Expr -> Eval Value
@@ -387,17 +387,17 @@ compareFallback a b = do
 
 doMethodBinaryOp :: Text -> Expr -> Expr -> Eval Value
 doMethodBinaryOp op a b = do
-  mMethod <- gets (Map.lookup (Name op) . methodEnv)
-  case mMethod of
-    Just dispatchTable -> do
-      afterA <- applyValue (ValMethodDispatch (Name op) dispatchTable) a
+  currentEnv <- gets env
+  case Map.lookup (Name op) currentEnv of
+    Just tid -> do
+      funcVal <- force tid
+      afterA <- applyValue funcVal a
       applyValue afterA b
     Nothing -> do
-      currentEnv <- gets env
-      case Map.lookup (Name op) currentEnv of
-        Just tid -> do
-          funcVal <- force tid
-          afterA <- applyValue funcVal a
+      mMethod <- gets (Map.lookup (Name op) . methodEnv)
+      case mMethod of
+        Just dispatchTable -> do
+          afterA <- applyValue (ValMethodDispatch (Name op) dispatchTable) a
           applyValue afterA b
         Nothing -> throw $ RuntimeException $ "Unknown operation: " <> op
 
@@ -632,6 +632,9 @@ unpackValue v = case unApply v [] of
         elements <- collectListElements v
         pure $ "[" <> T.intercalate "," elements <> "]"
     | unTag tag == "Nil" -> pure "[]"
+    | "Tuple" `T.isPrefixOf` unTag tag -> do
+        argsText <- forM args $ \tid -> force tid >>= unpackValue
+        pure $ "(" <> T.intercalate ", " argsText <> ")"
     | otherwise -> do
         argsText <- forM args $ \tid -> do
           val <- force tid

@@ -1,0 +1,2 @@
+-- EXPECT 1
+main = print $ (\(a, b) -> a) (1, 2)

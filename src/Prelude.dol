@@ -98,8 +98,8 @@ instance Monad IO where
   (>>=) (IO x) f = f x
 
 -- standalone type signatures for built-ins
-($) :: (a -> b) -> a -> b
-(.) :: (b -> c) -> (a -> b) -> a -> c
+($) f x = f x
+(.) f g x = f (g x)
 (&&) :: Bool -> Bool -> Bool
 (||) :: Bool -> Bool -> Bool
 
@@ -147,11 +147,11 @@ map :: (a -> b) -> List a -> List b
 map _ [] = []
 map f (x:xs) = f x : map f xs
 
-filter :: (a -> Bool) -> List a -> List a
+filter :: (a -> Bool) -> [a] -> [a]
 filter _ [] = []
-filter pred (x:xs) = case pred x of
-  True -> x : filter pred xs
-  False -> filter pred xs
+filter pred (x:xs)
+  | pred x = x : filter pred xs
+  | otherwise = filter pred xs
 
 class Foldable f where
   foldr :: (a -> b -> b) -> b -> f a -> b
@@ -175,7 +175,7 @@ last (Cons x xs) = last xs
 
 init :: List a -> List a
 init Nil = Nil
-init (Cons x (Cons _ Nil)) = Cons x Nil
+init (Cons x Nil) = Nil
 init (Cons x xs) = Cons x $ init xs
 
 null :: List a -> Bool
@@ -255,11 +255,14 @@ instance Enum Int where
   succ x = x + 1
   pred x = x - 1
 
+div :: Int -> Int -> Int
+div x y = x / y
+
 mod :: Int -> Int -> Int
-mod x y = x - y * x / y
+mod x y = x - y * (x `div` y)
 
 even :: Int -> Bool
-even n = mod n 2 == 0
+even n = n `mod` 2 == 0
 
 odd :: Int -> Bool
 odd = not . even
@@ -275,12 +278,12 @@ signum x
   | x == 0 = 0
   | otherwise = 1
 
-enumFromTo :: Int -> Int -> List Int
+enumFromTo :: Int -> Int -> [Int]
 enumFromTo start end
   | start <= end = start : enumFromTo (succ start) end
   | otherwise = []
 
-enumFromThenTo :: Int -> Int -> Int -> List Int
+enumFromThenTo :: Int -> Int -> Int -> [Int]
 enumFromThenTo start next end
   | start <= end = start : enumFromThenTo next (next + next - start) end
   | otherwise = []

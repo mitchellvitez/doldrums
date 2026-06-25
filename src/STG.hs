@@ -105,8 +105,15 @@ toStg e = case e of
 toStgAlt :: CaseAlternative () -> State Int StgAlt
 toStgAlt (Alternative pat body) = do
   stgBody <- toStg body
-  let pvars = patternNames pat
-      bindings = [StgBinding (unName v) [] [] (StgAtom . StgAtomVar $ unName v) | v <- pvars]
+  let allFieldNames = case pat of
+        PatternConstructor _ ps ->
+          [ case p of
+              PatternVar n -> n
+              _ -> Name $ Text.pack "__wild_" <> Text.pack (show i)
+          | (i, p) <- zip [(0 :: Int)..] ps
+          ]
+        _ -> patternNames pat
+      bindings = [StgBinding (unName v) [] [] (StgAtom . StgAtomVar $ unName v) | v <- allFieldNames]
       tag = case pat of
         PatternConstructor t _ -> Just t
         _ -> Nothing

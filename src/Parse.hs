@@ -7,6 +7,7 @@ import Language
 import Control.Monad.Combinators.Expr
 import Control.Monad (void, when)
 import Data.Maybe (fromMaybe)
+import Data.Either (partitionEithers)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Void (Void)
@@ -118,7 +119,7 @@ parseMethodDef = do
 
 parseFunction :: Parser (Function SourcePos)
 parseFunction = do
-  name <- parseName
+  name <- parseSignatureName
   args <- many parsePattern
   body <- try parseGuardedBody <|> parseUnguardedBody
   sourcePos <- getSourcePos
@@ -355,12 +356,12 @@ manyIndented parseSomething = do
 parseExprLet :: Parser Expr
 parseExprLet = do
   lexeme $ string "let"
-  definitions <- try (manyIndented parseDefinition) <|> fmap pure parseDefinition
+  bindings <- try (manyIndented parseLetBinding) <|> fmap pure parseLetBinding
   spaceConsumerNewline
   lexeme $ string "in"
   spaceConsumerNewline
   body <- parseExpr
-  pure $ ExprLet definitions body
+  pure $ desugarLetBindings bindings body
 
 parseExprCase :: Parser Expr
 parseExprCase = do
@@ -510,6 +511,23 @@ parseDefinition = do
   body <- parseExpr
   pure (name, body)
 
+parseLetBinding :: Parser (Either (Name, Expr) (Pattern, Expr))
+parseLetBinding = do
+  try (Left <$> parseDefinition) <|> do
+    pat <- parsePattern
+    lexeme $ char '='
+    body <- parseExpr
+    pure $ Right (pat, body)
+
+desugarLetBindings :: [Either (Name, Expr) (Pattern, Expr)] -> Expr -> Expr
+desugarLetBindings bindings body =
+  foldr (\(pat, expr) rest -> ExprCase expr [Alternative pat rest]) withNameBinds patBinds
+  where
+    (nameBinds, patBinds) = partitionEithers bindings
+    withNameBinds = case nameBinds of
+      [] -> body
+      _ -> ExprLet nameBinds body
+
 parseExprLambda :: Parser Expr
 parseExprLambda = try parseExprLambdaCase <|> parseExprLambdaStandard
 
@@ -523,10 +541,15 @@ parseExprLambdaCase = do
 parseExprLambdaStandard :: Parser Expr
 parseExprLambdaStandard = do
   lexeme $ char '\\'
-  abstractions <- some parseName
+  abstractions <- some parsePattern
   lexeme $ string "->"
   body <- parseExpr
-  pure $ Prelude.foldr ExprLambda body abstractions
+  pure $ Prelude.foldr patternToLambda' body abstractions
+
+patternToLambda' :: Pattern -> Expr -> Expr
+patternToLambda' (PatternVar name) body = ExprLambda name body
+patternToLambda' pat body =
+  ExprLambda (Name "pat") (ExprCase (ExprVariable (Name "pat")) [Alternative pat body])
 
 parseExprApplication :: Parser Expr
 parseExprApplication = do
@@ -603,9 +626,12 @@ parseExprParenthesized = lexeme $ char '(' *> parseParensInner
 
 parseParensInner :: Parser Expr
 parseParensInner =
-  try parseParensUnit        <|>
-  try parseParensRightSection <|>
-  try parseParensTupleOrExpr <|>
+  try parseParensUnit                <|>
+  try parseParensRightSection        <|>
+  try parseParensBacktickRightSection <|>
+  try parseParensTypeHint            <|>
+  try parseParensTupleOrExpr         <|>
+  try parseParensBacktickLeftSection  <|>
   parseParensLeftSection
 
 parseParensUnit :: Parser Expr
@@ -631,6 +657,34 @@ parseParensTupleOrExpr = do
     _ -> let n = length args
              tagName = Tag $ T.pack $ "Tuple" ++ show n
          in pure $ foldl ExprApplication (ExprConstructor tagName (Arity n)) args
+
+parseParensBacktickLeftSection :: Parser Expr
+parseParensBacktickLeftSection = do
+  first <- parseExprApplication
+  lexeme $ char '`'
+  name <- parseName
+  lexeme $ char '`'
+  lexeme $ char ')'
+  pure $ ExprLambda (Name "sectionVar") $
+    ExprApplication (ExprApplication (ExprVariable name) first) (ExprVariable (Name "sectionVar"))
+
+parseParensBacktickRightSection :: Parser Expr
+parseParensBacktickRightSection = do
+  lexeme $ char '`'
+  name <- parseName
+  lexeme $ char '`'
+  expr <- parseExpr
+  lexeme $ char ')'
+  pure $ ExprLambda (Name "sectionVar") $
+    ExprApplication (ExprApplication (ExprVariable name) (ExprVariable (Name "sectionVar"))) expr
+
+parseParensTypeHint :: Parser Expr
+parseParensTypeHint = do
+  expr <- parseExpr
+  lexeme $ string "::"
+  _ty <- parseTypeHint
+  lexeme $ char ')'
+  pure expr
 
 parseParensLeftSection :: Parser Expr
 parseParensLeftSection = do
